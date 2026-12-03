@@ -734,9 +734,9 @@ def discover_sandbox_sessions(*, zombies: list[str] | None = None) -> list[Sessi
 
     ``zombies``, when given, receives the openshell name of every running
     sandbox with no host directory: nothing opens it through sandbox.sh or
-    VS Code, so it gets no row and the idle-stop sweep never sees it. Only
-    counted, never stopped — a sandbox made with plain ``openshell`` may be
-    deliberate. Stopped and Error ones hold nothing, so they are not counted.
+    VS Code, so it gets no row. Only counted — a sandbox made with plain
+    ``openshell`` may be deliberate. Stopped and Error ones hold nothing, so
+    they are not counted.
     """
     try:
         result = subprocess.run(

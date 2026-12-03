@@ -93,9 +93,6 @@ class _DiscoveryRead:
     sandbox_sessions: list[SessionInfo]
     zombies: list[str]
     windows: list[dict]
-    # Window scan trustworthy (see _update_sandbox_vscode_state); only read
-    # on sandbox VS Code ticks
-    windows_ok: bool
     shells: list[TerminalShell]
 
 
@@ -152,30 +149,17 @@ def _list_vscode_terminal_shells(vscode_pids: set[int]) -> list[TerminalShell]:
     return shells
 
 
-def _scan_windows(*, probe: bool) -> tuple[list[dict], bool]:
-    """D-Bus window list and whether it can be trusted. Linux only.
-
-    An empty list is also what a failed call returns. Only then, and only
-    with `probe`, pay for a second call asking the extension directly;
-    without it an empty list reads as untrusted.
-    """
-    from claude_dashboard.platform.linux import _list_windows_dbus, window_calls_available
-
-    windows = _list_windows_dbus()
-    return windows, bool(windows) or (probe and window_calls_available())
-
-
-def _read_discovery(*, sandbox_vscode_tick: bool) -> _DiscoveryRead:
+def _read_discovery() -> _DiscoveryRead:
     """First I/O hop of a tick. Runs on a worker thread: touches no controller state."""
     discovered = discover_sessions() + discover_codex_sessions()
     zombies: list[str] = []
     sandbox_sessions = discover_sandbox_sessions(zombies=zombies)
     windows: list[dict] = []
-    windows_ok = False
     shells: list[TerminalShell] = []
     if config.IS_LINUX:
-        # Trust is only read on sandbox VS Code ticks, so only they probe
-        windows, windows_ok = _scan_windows(probe=sandbox_vscode_tick)
+        from claude_dashboard.platform.linux import _list_windows_dbus
+
+        windows = _list_windows_dbus()
         vscode_pids, _ = _vscode_windows(windows)
         if vscode_pids:
             shells = _list_vscode_terminal_shells(vscode_pids)
@@ -184,7 +168,6 @@ def _read_discovery(*, sandbox_vscode_tick: bool) -> _DiscoveryRead:
         sandbox_sessions=sandbox_sessions,
         zombies=zombies,
         windows=windows,
-        windows_ok=windows_ok,
         shells=shells,
     )
 
@@ -297,7 +280,6 @@ class _SessionEntry:
         "last_prompt",
         "remote_host",
         "otel_missing_since",
-        "last_attached",
     )
 
     def __init__(self, session: SessionInfo):
@@ -321,9 +303,6 @@ class _SessionEntry:
         # while it is being reported. Remote rows are only removed once this
         # is older than config.REMOTE_METRIC_GRACE_SECONDS.
         self.otel_missing_since: float = 0.0
-        # Sandboxes only: epoch of the last sweep that saw a VS Code window
-        # (spec 006). Persisted, so idle time survives restarts and reboots.
-        self.last_attached: float = 0.0
 
 
 class AppController:
@@ -387,8 +366,6 @@ class AppController:
         # Internal session key -> _SessionEntry. Usually the key is the PID.
         # Codex can have several sessions owned by one process.
         self._sessions: dict[int, _SessionEntry] = {}
-        # In-flight `openshell sandbox stop` per openshell name (spec 006)
-        self._sandbox_stops: dict[str, subprocess.Popen] = {}
         # Running sandboxes with no host directory, shown in the title bar
         self._zombie_count = 0
         # session_id -> internal session key for OTEL state correlation
@@ -561,7 +538,7 @@ class AppController:
             if sandbox_vscode_tick:
                 self._sandbox_vscode_tick_counter = 0
             self._run_io(
-                lambda: _read_discovery(sandbox_vscode_tick=sandbox_vscode_tick),
+                _read_discovery,
                 lambda read: self._apply_discovery(
                     read, tick_start=tick_start, sandbox_vscode_tick=sandbox_vscode_tick
                 ),
@@ -643,8 +620,7 @@ class AppController:
 
         # 2c. Update sandbox VS Code connection state (~30s)
         if sandbox_vscode_tick:
-            scan_ok = self._update_sandbox_vscode_state(scan=(read.windows, read.windows_ok))
-            self._stop_idle_sandboxes(scan_ok=scan_ok)
+            self._update_sandbox_vscode_state(windows=read.windows)
 
         # 2d. Terminal activity every tick — commit/push finish in seconds.
         self._check_terminal_activity(windows=read.windows, shells=read.shells)
@@ -931,7 +907,6 @@ class AppController:
             old = self._sessions.pop(unattached_pid, None)
             if old:
                 entry.flagged = old.flagged
-                entry.last_attached = old.last_attached
         else:
             self._apply_saved_state(entry)
 
@@ -1058,29 +1033,17 @@ class AppController:
                 return _vscode_workspace(title=w.get("title") or "")
         return ""
 
-    def _update_sandbox_vscode_state(self, *, scan: tuple[list[dict], bool]) -> bool:
+    def _update_sandbox_vscode_state(self, *, windows: list[dict]) -> None:
         """Check which sandboxes have VS Code connected and update unattached state.
 
-        Returns whether the scan is trustworthy, which the idle-stop sweep needs
-        to tell "every window closed" from "scan failed". Always False off
-        Linux: there is no window scan there, every sandbox reads as detached,
-        and acting on that would stop all of them.
-
-        `scan` is a `(windows, trustworthy)` pair read off the Tk thread
-        (`_scan_windows`).
+        `windows` is the D-Bus window list read off the Tk thread; empty off Linux.
         """
         sandbox_entries = [e for e in self._sessions.values() if e.sandbox]
         if not sandbox_entries:
-            return False
-
-        scan_ok = False
-        if config.IS_LINUX:
-            windows, scan_ok = scan
-        else:
-            windows = []
+            return
 
         if not windows:
-            logger.debug("sandbox vscode check: 0 windows from D-Bus scan_ok=%s", scan_ok)
+            logger.debug("sandbox vscode check: 0 windows from D-Bus")
 
         vscode_titles = set()
         for w in windows:
@@ -1105,63 +1068,6 @@ class AppController:
                     folder_name,
                     has_vscode,
                 )
-        return scan_ok
-
-    def _stop_idle_sandboxes(self, *, scan_ok: bool) -> None:
-        """Spec 006: stamp attached sandboxes, stop ones unattached too long.
-
-        A sweep over current state rather than a reaction to VS Code closing,
-        so a sandbox that went idle before the dashboard started (window
-        closed, then the host shut down) is stopped on the first sweep.
-        """
-        for os_name, proc in list(self._sandbox_stops.items()):
-            rc = proc.poll()
-            if rc is not None:
-                log = logger.info if rc == 0 else logger.warning
-                log("sandbox idle stop exited sandbox=%s rc=%d", os_name, rc)
-                del self._sandbox_stops[os_name]
-
-        # A failed scan reads every sandbox as detached. Skipping also leaves
-        # the stamps alone, so a scan outage cannot age them either.
-        if not scan_ok:
-            logger.debug("sandbox idle sweep skipped: window scan unavailable")
-            return
-
-        now = _now_epoch()
-        for entry in self._sessions.values():
-            if not entry.sandbox:
-                continue
-            if not entry.unattached or not entry.last_attached:
-                entry.last_attached = now
-                continue
-            if entry.sandbox_phase != SandboxPhase.READY.value:
-                continue
-            if now - entry.last_attached <= config.SANDBOX_IDLE_STOP_SECONDS:
-                continue
-            self._launch_sandbox_stop(entry.session.session_id.removeprefix("sandbox-"))
-        # Saves happen on UI refresh, not per tick; the stamp must reach disk
-        # before a shutdown for the next boot's first sweep to see it.
-        self._save_session_state()
-
-    def _launch_sandbox_stop(self, os_name: str) -> None:
-        """Fire-and-forget `openshell sandbox stop`. No UI, log only.
-
-        openshell's stop blocks until the sandbox reaches Stopped and is slow,
-        so it runs detached; a failure leaves the sandbox Ready and the next
-        sweep retries it.
-        """
-        if os_name in self._sandbox_stops:
-            return
-        try:
-            self._sandbox_stops[os_name] = subprocess.Popen(
-                ["openshell", "sandbox", "stop", os_name],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=config.SUBPROCESS_FLAGS,
-            )
-            logger.info("sandbox idle stop launched sandbox=%s", os_name)
-        except OSError as exc:
-            logger.warning("sandbox idle stop failed to launch sandbox=%s error=%s", os_name, exc)
 
     def _check_terminal_activity(
         self,
@@ -1294,12 +1200,6 @@ class AppController:
             last_active = saved.get("last_active")
             if isinstance(last_active, (int, float)):
                 entry.last_active = float(last_active)
-            # Carried so a sandbox whose openshell listing lags the first tick
-            # (gateway still starting after boot) keeps its idle clock: the
-            # placeholder is saved before the sandbox registers and inherits it.
-            last_attached = saved.get("last_attached")
-            if isinstance(last_attached, (int, float)):
-                entry.last_attached = float(last_attached)
             entry.branch = detect_branch(cwd=cwd, trunk_branch=self._trunk_branch(cwd))
             trunk_ref = self._trunk_ref(cwd)
             entry.git_status, entry.merged = git_check(
@@ -1730,7 +1630,7 @@ class AppController:
                 git_status=entry.git_status,
                 merged=entry.merged,
                 agent_count=0,
-                # Sandboxes render attached-style; Stopped is the ghost (spec 006)
+                # Sandboxes render attached-style; Stopped is the ghost
                 unattached=(
                     entry.unattached if not entry.sandbox else self._is_stopped_sandbox(entry)
                 ),
@@ -2248,8 +2148,6 @@ class AppController:
             if key in state:
                 if entry.last_active > state[key].get("last_active", 0.0):
                     state[key]["last_active"] = entry.last_active
-                if entry.last_attached > state[key].get("last_attached", 0.0):
-                    state[key]["last_attached"] = entry.last_attached
             else:
                 state[key] = {
                     "state": entry.state.value,
@@ -2261,8 +2159,6 @@ class AppController:
                     state[key]["remote_host"] = entry.remote_host
                     state[key]["cwd"] = cwd
                     state[key]["session_id"] = entry.session.session_id
-                if entry.last_attached:
-                    state[key]["last_attached"] = entry.last_attached
 
         try:
             atomic_write_json(data=state, path=config.STATE_FILE)
@@ -2279,9 +2175,6 @@ class AppController:
         last_active = saved.get("last_active")
         if isinstance(last_active, (int, float)):
             entry.last_active = float(last_active)
-        last_attached = saved.get("last_attached")
-        if isinstance(last_attached, (int, float)):
-            entry.last_attached = float(last_attached)
         state_cleared_from = saved.get("state_cleared_from")
         if isinstance(state_cleared_from, str) and state_cleared_from:
             entry.state_cleared_from = state_cleared_from

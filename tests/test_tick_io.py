@@ -228,20 +228,18 @@ class TestTickHops:
         c._is_concealed = lambda e: False  # type: ignore[method-assign]
         windows = [{"pid": 9, "wm_class": "com.microsoft.VSCode", "title": "x - y - Code"}]
         shells = [TerminalShell(pid=7, cwd=str(tmp_path) + "/sub", busy=True)]
-        sweeps: list = []
-        c._update_sandbox_vscode_state = lambda *, scan: scan[1]  # type: ignore[method-assign]
-        c._stop_idle_sandboxes = lambda *, scan_ok: sweeps.append(scan_ok)  # type: ignore
+        seen: list = []
+        c._update_sandbox_vscode_state = lambda *, windows: seen.append(windows)  # type: ignore
 
         patches = _patches(cwd=str(tmp_path))[:-1] + [
             patch("claude_dashboard.controller.config.IS_LINUX", True),
             patch("claude_dashboard.platform.linux._list_windows_dbus", return_value=windows),
-            patch("claude_dashboard.platform.linux.window_calls_available", return_value=False),
             patch("claude_dashboard.controller.list_terminal_shells", return_value=shells),
         ]
         _with(patches, lambda: _run_tick(c))
 
         assert entry.has_terminal_activity is True
-        assert sweeps == [True]  # windows came back, so the scan is trusted
+        assert seen == [windows]
 
 
 def _render_controller(*entries: _SessionEntry) -> tuple[AppController, list]:
