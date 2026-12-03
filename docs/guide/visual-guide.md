@@ -70,7 +70,7 @@ The title bar shows summary information:
 - **A / H / Z counts** — always shown, even at zero:
   - `A` (active): sessions with a live process, and sandboxes
   - `H` (hidden): rows the ghost toggle is currently concealing
-  - `Z` (zombie): running OpenShell sandboxes with no directory under `~/sandboxes/`. Created with plain `openshell`, or their directory was deleted. They get no row, so nothing opens them from the dashboard and the idle stop never touches them; the count is there so they are not invisible. `openshell sandbox list` shows them
+  - `Z` (zombie): running OpenShell sandboxes with no directory under `~/sandboxes/`. Created with plain `openshell`, or their directory was deleted. They get no row, so nothing opens them from the dashboard; the count is there so they are not invisible. `openshell sandbox list` shows them
 - **5h / 7d** — OAuth usage utilization percentages (if available)
 - **Daily cost** — today's total spend across all sessions
 

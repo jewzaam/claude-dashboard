@@ -2,10 +2,19 @@
 # Feature Specification: Sandbox Idle Stop
 
 **Created**: 2026-09-30
-**Status**: Draft
+**Status**: Withdrawn 2026-12-03, except Stopped rendering
 **Version**: 0.2.0
 **Feature**: 006-sandbox-idle-stop
 **Dependencies**: `openshell-sandbox` `scripts/sandbox.sh` must start `Stopped` sandboxes on connect (see Cross-Repo Dependency)
+
+> **Withdrawn 2026-12-03.** The sweep (AS-1–AS-7, FR-068–FR-076, SC-015–SC-018)
+> is removed: the dashboard no longer stops sandboxes. "No VS Code window"
+> is not "idle": a sandbox brought back with `sandbox.sh --ensure` after a
+> laptop restart, or run headless with `--no-connect`, was stopped 30 minutes
+> later with work in flight. Sandbox lifecycle belongs to whatever created the
+> sandbox. Still in force: rendering of phase `Stopped` (AS-8, AS-9, FR-065,
+> FR-066, FR-066a, FR-067), since other tools still stop sandboxes. The rest of
+> this document is the historical record.
 
 ## User Stories
 

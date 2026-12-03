@@ -115,15 +115,6 @@ toggle still on. **Do not reintroduce a stored per-session visibility flag,
 and do not narrow the conceal set on the theory that a detached sandbox is
 "active" — that is deliberate behavior.**
 
-`last_attached` in `session-state.json` is not that flag returning. It is an
-observation timestamp read only by the idle-stop sweep (spec 006), which
-decides each tick from live attachment plus the stamp; it never touches
-visibility. It is persisted because the sweep must see a window closed before
-a host shutdown as already idle on the first tick after boot — in-memory, the
-clock would restart at boot. Accepted cost: the key is the CWD, so a
-`--recreate`d sandbox inherits the old stamp and is stopped on the first
-sweep if not opened in VS Code.
-
 ### Context-menu shortcuts
 
 Right-click menu letter shortcuts come from each entry's `underline=` index, not a separate keymap. `menu_shortcut()` in `ui/main_window.py` derives the bound entry from `underline`; `MainWindow._on_key` dispatches it by unposting and calling `menu.invoke(index)` while the menu tracked in module global `_posted_menu` (set by `popup_menu_clamped()`) is mapped. Adding a menu item only needs `underline=N` posted through `popup_menu_clamped()` — no registration elsewhere. Printable keys are swallowed while a menu is mapped so they don't leak into the filter.
@@ -188,7 +179,7 @@ equal to the sandbox directory name).
 
 ### Sandbox rendering model
 
-Sandboxes never render as ghosts — always state color background + state emoji — except phase `Stopped`, which renders exactly like a local ghost row, ignores OTEL state (`claude_session_ready` outlives the agent by its 30m window), and is always in the ghost toggle's conceal set. The dashboard itself produces `Stopped`: the idle-stop sweep (spec 006) runs `openshell sandbox stop` in the background on a Ready sandbox with no VS Code window for `SANDBOX_IDLE_STOP_SECONDS`, and skips any tick whose window scan is not trustworthy — always off Linux (no scan, every sandbox reads detached), and on Linux when zero windows come back and `window_calls_available()` also fails. Zero windows alone is not a failure: it is also a freshly booted empty desktop, the case the sweep exists for. Clicking the row opens VS Code, whose `sandbox.sh --ensure` task starts it again. Grey text (`_COLOR_CONTAINER_FG`) when VS Code disconnected, normal contrast when connected. Connection state comes from the `window-calls` D-Bus window scan only — never from OTEL or PID. That extension is a hard dependency: `__main__.main()` calls `window_calls_available()` on Linux and exits with an install message if D-Bus does not answer. Without the check a missing extension silently dims every sandbox row and drops sandbox tooltips (`_update_last_prompts()` skips `unattached` entries), which reads as a rendering bug. `sandbox_connected` field on SessionRow carries VS Code status. `unattached` passed as False for sandboxes in SessionRow (internally still tracked for VS Code detection). Gone from openshell → removed from dashboard entirely (no ghost state). Sandbox Ready→Idle automatically when VS Code disconnects.
+Sandboxes never render as ghosts — always state color background + state emoji — except phase `Stopped`, which renders exactly like a local ghost row, ignores OTEL state (`claude_session_ready` outlives the agent by its 30m window), and is always in the ghost toggle's conceal set. **The dashboard never stops a sandbox.** An idle-stop sweep (spec 006, keyed on "no VS Code window for 30m") was removed: it stopped sandboxes that were deliberately running without a window — `sandbox.sh --ensure` after a laptop restart, headless `--no-connect` runs. Lifecycle belongs to whatever created the sandbox; do not re-add it here. Clicking a `Stopped` row opens VS Code, whose `sandbox.sh --ensure` task starts it again. Grey text (`_COLOR_CONTAINER_FG`) when VS Code disconnected, normal contrast when connected. Connection state comes from the `window-calls` D-Bus window scan only — never from OTEL or PID. That extension is a hard dependency: `__main__.main()` calls `window_calls_available()` on Linux and exits with an install message if D-Bus does not answer. Without the check a missing extension silently dims every sandbox row and drops sandbox tooltips (`_update_last_prompts()` skips `unattached` entries), which reads as a rendering bug. `sandbox_connected` field on SessionRow carries VS Code status. `unattached` passed as False for sandboxes in SessionRow (internally still tracked for VS Code detection). Gone from openshell → removed from dashboard entirely (no ghost state). Sandbox Ready→Idle automatically when VS Code disconnects.
 
 ### Sandbox profiles — "work" is the exception, everything else is personal
 
