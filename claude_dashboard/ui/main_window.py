@@ -485,6 +485,7 @@ class MainWindow:
         self._window.bind("<Button-3>", self._on_right_click_event)
         self._window.bind("<Key>", self._on_key)
         self._window.bind("<Escape>", self._on_filter_clear)
+        self._window.bind("<Return>", self._on_filter_submit)
 
         # Apply all settings (position, size, colors, topmost)
         self.apply_settings(settings, restore_position=True)
@@ -1226,6 +1227,21 @@ class MainWindow:
         if self._search_active:
             self._exit_filter_mode()
             return "break"
+
+    def _on_filter_submit(self, _event: Any = None):
+        """Enter acts as a left-click on the top row, then exits search."""
+        if not self._search_active:
+            return None
+        # Typed within the quiet period: render now so "top" matches the query.
+        if self._filter_after_id is not None:
+            self._cancel_filter_render()
+            self._flush_filter()
+        by_pid = {r.session.pid: r.session for r in self._last_sessions}
+        top = by_pid.get(self._row_order[0]) if self._row_order else None
+        if top is not None and self._on_row_left_click:
+            self._on_row_left_click(top)
+        self._exit_filter_mode()
+        return "break"
 
     def _exit_filter_mode(self):
         self._cancel_filter_render()

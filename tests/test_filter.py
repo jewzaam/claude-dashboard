@@ -366,3 +366,72 @@ def test_row_widgets_configured_only_on_change():
     _set_changed(row, "var", "~/a")
     _set_changed(row, "var", "~/b")
     assert [c.args for c in row["var"].set.call_args_list] == [("~/a",), ("~/b",)]
+
+
+def _rows(*pids):
+    from claude_dashboard.models import SessionRow
+    from claude_dashboard.session import SessionInfo
+
+    return [
+        SessionRow(
+            session=SessionInfo(pid=pid, cwd=f"/tmp/{pid}", session_id=str(pid), started_at=0),
+            state=MagicMock(),
+            container=None,
+            branch="",
+            flagged=False,
+            git_status=MagicMock(),
+            merged=False,
+            agent_count=0,
+            unattached=False,
+        )
+        for pid in pids
+    ]
+
+
+def test_enter_clicks_top_row_and_exits_search():
+    with patch("claude_dashboard.ui.main_window.tk"):
+        win = _make_window()
+        win._search_active = True
+        win._filter_text = "foo"
+        win._supplied_reveal = False
+        win._last_sessions = _rows(1, 2)
+        win._row_order = [2, 1]
+        win._on_row_left_click = MagicMock()
+
+        with patch.object(type(win), "_render_sessions"):
+            assert win._on_filter_submit() == "break"
+
+        win._on_row_left_click.assert_called_once_with(win._last_sessions[1].session)
+        assert win._search_active is False
+        assert win._filter_text == ""
+
+
+def test_enter_flushes_pending_filter_before_picking_top():
+    with patch("claude_dashboard.ui.main_window.tk"):
+        win = _make_window()
+        win._search_active = True
+        win._supplied_reveal = True  # no re-supply: flush renders locally
+        win._rendered_query = ""
+        win._rows_stale = False
+        win._last_sessions = _rows(1, 2)
+        win._row_order = [1, 2]
+        win._on_row_left_click = MagicMock()
+        win._window.after.side_effect = lambda ms, fn: "pending"
+
+        def render(rows):
+            win._row_order = [r.session.pid for r in rows]
+
+        with patch.object(type(win), "_render_sessions", side_effect=render):
+            _key(win, "/")
+            _key(win, "2")  # "/2" matches only /tmp/2
+            win._on_filter_submit()
+
+        win._on_row_left_click.assert_called_once_with(win._last_sessions[1].session)
+
+
+def test_enter_outside_search_does_nothing():
+    with patch("claude_dashboard.ui.main_window.tk"):
+        win = _make_window()
+        win._on_row_left_click = MagicMock()
+        assert win._on_filter_submit() is None
+        win._on_row_left_click.assert_not_called()
